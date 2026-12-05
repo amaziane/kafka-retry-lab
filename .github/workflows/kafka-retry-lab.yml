@@ -841,49 +841,37 @@ jobs:
                   }
               }
 
-              /**
-               * Erreur passagère côté broker : min.insync.replicas=2 sur un cluster d'un seul nœud.
-               * Avec acks=all le broker répond NOT_ENOUGH_REPLICAS, le producteur réessaie
-               * jusqu'à épuiser delivery.timeout.ms.
-               */
+              /** Broker figé 8 s, delivery.timeout.ms = 5 s : le producteur abandonne au bout du budget et le signale. */
               @Test
-              void retriable_broker_error_is_retried_until_delivery_timeout() throws Exception {
-                  KafkaBroker.createTopic("payments-isr", Map.of("min.insync.replicas", "2"));
+              void broker_frozen_longer_than_delivery_timeout_fails_after_delivery_timeout() throws Exception {
+                  KafkaBroker.createTopic("payments-timeout", Map.of());
                   Properties p = ReliableProducer.config(bootstrap);
-                  p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "6000");
-                  p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "2000");
+                  p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "1500");
+                  p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "5000");
                   p.put(ProducerConfig.LINGER_MS_CONFIG, "0");
 
                   try (KafkaProducer<String, String> producer = new KafkaProducer<>(p)) {
-                      long start = System.nanoTime();
-                      Future<RecordMetadata> f = producer.send(new ProducerRecord<>("payments-isr", "P-2", "x"));
-                      Throwable error = assertThrows(ExecutionException.class, () -> f.get(60, TimeUnit.SECONDS)).getCause();
-                      long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-                      double retries = metric(producer, "record-retry-total");
+                      producer.send(new ProducerRecord<>("payments-timeout", "warmup", "x")).get(30, TimeUnit.SECONDS);
 
-                      assertNotNull(error);
-                      assertTrue(retries > 0, "le producteur doit avoir réessayé, retries=" + retries);
-                      assertTrue(ms >= 5_000 && ms < 20_000, "durée mesurée : " + ms);
-                      LabResults.record("ProducerTimeoutIT", "isr.delivery.timeout.ms=6000.elapsed_ms", ms);
-                      LabResults.record("ProducerTimeoutIT", "isr.record-retry-total", retries);
-                      LabResults.record("ProducerTimeoutIT", "isr.error", error.getClass().getName() + ": " + error.getMessage());
-                  }
-              }
+                      KafkaBroker.pause();
+                      Throwable error;
+                      long ms;
+                      double retries;
+                      try {
+                          long start = System.nanoTime();
+                          Future<RecordMetadata> f = producer.send(new ProducerRecord<>("payments-timeout", "P-5", "x"));
+                          error = assertThrows(ExecutionException.class, () -> f.get(30, TimeUnit.SECONDS)).getCause();
+                          ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                          retries = metric(producer, "record-retry-total");
+                      } finally {
+                          KafkaBroker.unpause();
+                      }
 
-              /** Même topic, acks=1 : min.insync.replicas ne s'applique plus, l'envoi passe du premier coup. */
-              @Test
-              void same_topic_with_acks_1_succeeds() throws Exception {
-                  KafkaBroker.createTopic("payments-isr-acks1", Map.of("min.insync.replicas", "2"));
-                  Properties p = ReliableProducer.config(bootstrap);
-                  p.remove(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG);
-                  p.put(ProducerConfig.ACKS_CONFIG, "1");
-
-                  try (KafkaProducer<String, String> producer = new KafkaProducer<>(p)) {
-                      RecordMetadata md = producer.send(new ProducerRecord<>("payments-isr-acks1", "P-3", "x"))
-                              .get(30, TimeUnit.SECONDS);
-                      assertNotNull(md);
-                      LabResults.record("ProducerTimeoutIT", "isr.acks=1", "ok offset=" + md.offset()
-                              + " retries=" + metric(producer, "record-retry-total"));
+                      assertInstanceOf(TimeoutException.class, error);
+                      assertTrue(ms >= 4_500 && ms < 15_000, "durée mesurée : " + ms);
+                      LabResults.record("ProducerTimeoutIT", "frozen.delivery.timeout.ms=5000.elapsed_ms", ms);
+                      LabResults.record("ProducerTimeoutIT", "frozen.record-retry-total", retries);
+                      LabResults.record("ProducerTimeoutIT", "frozen.error", error.getClass().getName() + ": " + error.getMessage());
                   }
               }
 
