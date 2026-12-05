@@ -594,24 +594,36 @@ jobs:
 
           import org.apache.kafka.clients.consumer.ConsumerConfig;
           import org.apache.kafka.clients.producer.ProducerConfig;
-          import org.apache.kafka.common.utils.AppInfoParser;
           import org.junit.jupiter.api.Test;
 
+          import java.io.InputStream;
           import java.util.Map;
+          import java.util.Properties;
 
           import static org.junit.jupiter.api.Assertions.assertEquals;
 
           /** Vérifie, dans le jar kafka-clients lui-même, les valeurs par défaut citées dans l'article. */
           class KafkaDefaultsTest {
 
+              /** Version de kafka-clients, lue dans le jar lui-même. */
+              private static String kafkaClientsVersion() throws Exception {
+                  Properties p = new Properties();
+                  try (InputStream in = ProducerConfig.class.getResourceAsStream("/kafka/kafka-version.properties")) {
+                      if (in != null) {
+                          p.load(in);
+                      }
+                  }
+                  return p.getProperty("version", "inconnue");
+              }
+
               private static long num(Map<String, Object> defaults, String key) {
                   return ((Number) defaults.get(key)).longValue();
               }
 
               @Test
-              void producer_defaults() {
+              void producer_defaults() throws Exception {
                   Map<String, Object> d = ProducerConfig.configDef().defaultValues();
-                  LabResults.record("KafkaDefaultsTest", "kafka-clients", AppInfoParser.getVersion());
+                  LabResults.record("KafkaDefaultsTest", "kafka-clients", kafkaClientsVersion());
 
                   assertEquals(Integer.MAX_VALUE, num(d, ProducerConfig.RETRIES_CONFIG));
                   assertEquals(120_000, num(d, ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG));
