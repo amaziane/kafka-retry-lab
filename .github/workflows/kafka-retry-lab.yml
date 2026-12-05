@@ -1,0 +1,1090 @@
+name: kafka-retry-lab
+
+on:
+  push:
+    paths: ['.github/workflows/kafka-retry-lab.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Créer le projet kafka-retry-lab
+        run: |
+          mkdir -p lab && cd lab
+          mkdir -p "$(dirname '.gitignore')"
+          cat > '.gitignore' <<'EOF_0'
+          target/
+          *.class
+          EOF_0
+          mkdir -p "$(dirname 'README.md')"
+          cat > 'README.md' <<'EOF_1'
+          # kafka-retry-lab
+
+          Laboratoire de l'article CleanCodeCraft « Retry et timeouts Kafka en Java, simplement ».
+
+          - src/main/java/lab : producteur fiable, politique de retry, retry consommateur avec DLT.
+          - src/test/java/lab/*Test.java : tests unitaires, sans broker (mvn test).
+          - src/test/java/lab/*IT.java : tests d'intégration contre un vrai broker Kafka dans Docker (mvn verify).
+
+          Prérequis : Java 21, Maven, Docker. Lancer : mvn verify, puis python3 scripts/summary.py.
+
+          La CI GitHub Actions lance tout avec les dernières versions de kafka-clients et Testcontainers,
+          puis publie results/summary.md.
+          EOF_1
+          mkdir -p "$(dirname 'pom.xml')"
+          cat > 'pom.xml' <<'EOF_2'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.cleancodecraft</groupId>
+            <artifactId>kafka-retry-lab</artifactId>
+            <version>1.0.0</version>
+
+            <properties>
+              <maven.compiler.release>21</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              <!-- surchargées par la CI avec les dernières versions publiées -->
+              <kafka.version>4.2.0</kafka.version>
+              <testcontainers.version>2.0.1</testcontainers.version>
+              <kafka.image>apache/kafka:4.2.0</kafka.image>
+              <junit.version>5.11.4</junit.version>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.apache.kafka</groupId>
+                <artifactId>kafka-clients</artifactId>
+                <version>${kafka.version}</version>
+              </dependency>
+              <dependency>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-simple</artifactId>
+                <version>2.0.16</version>
+              </dependency>
+
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>${junit.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-kafka</artifactId>
+                <version>${testcontainers.version}</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <!-- tests unitaires : *Test.java, sans broker -->
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.5.2</version>
+                </plugin>
+                <!-- tests d'intégration : *IT.java, vrai broker Kafka dans Docker -->
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-failsafe-plugin</artifactId>
+                  <version>3.5.2</version>
+                  <configuration>
+                    <systemPropertyVariables>
+                      <kafka.image>${kafka.image}</kafka.image>
+                    </systemPropertyVariables>
+                  </configuration>
+                  <executions>
+                    <execution>
+                      <goals>
+                        <goal>integration-test</goal>
+                        <goal>verify</goal>
+                      </goals>
+                    </execution>
+                  </executions>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+          EOF_2
+          mkdir -p "$(dirname 'scripts/summary.py')"
+          cat > 'scripts/summary.py' <<'EOF_3'
+          """Résume les rapports JUnit (surefire + failsafe) et les mesures de target/lab-results.tsv."""
+          import glob
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          print("# kafka-retry-lab : résultats\n")
+          print("| Type | Classe | Test | Statut | Durée (s) |")
+          print("|---|---|---|---|---|")
+          total = failed = 0
+          for kind, folder in (("unitaire", "surefire-reports"), ("intégration", "failsafe-reports")):
+              for f in sorted(glob.glob(f"target/{folder}/TEST-*.xml")):
+                  for tc in ET.parse(f).getroot().iter("testcase"):
+                      total += 1
+                      status = "PASS"
+                      for tag in ("failure", "error"):
+                          el = tc.find(tag)
+                          if el is not None:
+                              status = f"FAIL ({tag}: {(el.get('message') or '')[:150]})"
+                              failed += 1
+                      if tc.find("skipped") is not None:
+                          status = "SKIPPED"
+                      print(f"| {kind} | {tc.get('classname').split('.')[-1]} | {tc.get('name')} | {status} | {tc.get('time')} |")
+          print(f"\n**{total - failed} / {total} tests réussis**\n")
+
+          print("## Mesures\n")
+          print("| Test | Mesure | Valeur |")
+          print("|---|---|---|")
+          tsv = Path("target/lab-results.tsv")
+          if tsv.exists():
+              for line in tsv.read_text(encoding="utf-8").splitlines():
+                  parts = line.split("\t")
+                  if len(parts) == 3:
+                      print("| " + " | ".join(p.replace("|", "\\|") for p in parts) + " |")
+          EOF_3
+          mkdir -p "$(dirname 'src/main/java/lab/RecordHandler.java')"
+          cat > 'src/main/java/lab/RecordHandler.java' <<'EOF_4'
+          package lab;
+
+          import org.apache.kafka.clients.consumer.ConsumerRecord;
+
+          /** Traitement métier d'un message. */
+          @FunctionalInterface
+          public interface RecordHandler {
+
+              void handle(ConsumerRecord<String, String> record) throws Exception;
+          }
+          EOF_4
+          mkdir -p "$(dirname 'src/main/java/lab/ReliableProducer.java')"
+          cat > 'src/main/java/lab/ReliableProducer.java' <<'EOF_5'
+          package lab;
+
+          import org.apache.kafka.clients.producer.ProducerConfig;
+          import org.apache.kafka.common.serialization.StringSerializer;
+
+          import java.util.Properties;
+
+          /** Configuration d'un producteur fiable, avec chaque réglage de retry écrit en clair. */
+          public final class ReliableProducer {
+
+              private ReliableProducer() {
+              }
+
+              public static Properties config(String bootstrapServers) {
+                  Properties p = new Properties();
+                  p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
+                  p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+                  p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+
+                  // 1. Pas de doublon ni de désordre pendant les retries
+                  p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+                  p.put(ProducerConfig.ACKS_CONFIG, "all");
+
+                  // 2. On ne limite pas le nombre d'essais, on limite le TEMPS total
+                  p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "120000"); // budget total d'un envoi
+                  p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "30000");   // attente d'une réponse
+                  p.put(ProducerConfig.LINGER_MS_CONFIG, "5");
+
+                  // 3. Attente entre deux essais : 100 ms, puis exponentielle jusqu'à 1 s
+                  p.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, "100");
+                  p.put(ProducerConfig.RETRY_BACKOFF_MAX_MS_CONFIG, "1000");
+
+                  // 4. Temps maximal où send() peut bloquer (métadonnées, buffer plein)
+                  p.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "60000");
+                  return p;
+              }
+          }
+          EOF_5
+          mkdir -p "$(dirname 'src/main/java/lab/RetryPolicy.java')"
+          cat > 'src/main/java/lab/RetryPolicy.java' <<'EOF_6'
+          package lab;
+
+          import java.time.Duration;
+
+          /**
+           * Politique de retry côté consommateur : nombre d'essais et attente exponentielle plafonnée.
+           * Même formule que KIP-580, sans le hasard (jitter) pour garder des tests déterministes.
+           */
+          public record RetryPolicy(int maxAttempts, Duration initialBackoff, double multiplier, Duration maxBackoff) {
+
+              public RetryPolicy {
+                  if (maxAttempts < 1) {
+                      throw new IllegalArgumentException("maxAttempts doit valoir au moins 1");
+                  }
+              }
+
+              /** Attente après le n-ième échec (n commence à 1). */
+              public Duration backoffAfter(int failure) {
+                  double millis = initialBackoff.toMillis() * Math.pow(multiplier, failure - 1);
+                  return Duration.ofMillis((long) Math.min(millis, maxBackoff.toMillis()));
+              }
+          }
+          EOF_6
+          mkdir -p "$(dirname 'src/main/java/lab/RetryingConsumerLoop.java')"
+          cat > 'src/main/java/lab/RetryingConsumerLoop.java' <<'EOF_7'
+          package lab;
+
+          import org.apache.kafka.clients.consumer.Consumer;
+          import org.apache.kafka.clients.consumer.ConsumerRecord;
+          import org.apache.kafka.clients.consumer.ConsumerRecords;
+
+          import java.time.Duration;
+
+          /** Boucle poll → traitement avec retry → commit, un lot à la fois. */
+          public final class RetryingConsumerLoop {
+
+              private final Consumer<String, String> consumer;
+              private final RetryingHandler handler;
+
+              public RetryingConsumerLoop(Consumer<String, String> consumer, RetryingHandler handler) {
+                  this.consumer = consumer;
+                  this.handler = handler;
+              }
+
+              /** Lit un lot, traite chaque message, puis commite. Renvoie le nombre de messages lus. */
+              public int pollOnce(Duration timeout) throws Exception {
+                  ConsumerRecords<String, String> records = consumer.poll(timeout);
+                  for (ConsumerRecord<String, String> record : records) {
+                      handler.handle(record);
+                  }
+                  if (!records.isEmpty()) {
+                      // commit après traitement : at-least-once
+                      consumer.commitSync();
+                  }
+                  return records.count();
+              }
+          }
+          EOF_7
+          mkdir -p "$(dirname 'src/main/java/lab/RetryingHandler.java')"
+          cat > 'src/main/java/lab/RetryingHandler.java' <<'EOF_8'
+          package lab;
+
+          import org.apache.kafka.clients.consumer.ConsumerRecord;
+          import org.apache.kafka.clients.producer.Producer;
+          import org.apache.kafka.clients.producer.ProducerRecord;
+
+          import java.nio.charset.StandardCharsets;
+
+          /**
+           * Retry côté consommateur.
+           * Erreur passagère : on réessaie avec attente exponentielle.
+           * Erreur définitive, ou essais épuisés : le message part dans la DLT (dead letter topic).
+           */
+          public final class RetryingHandler {
+
+              public enum Outcome { PROCESSED, SENT_TO_DLT }
+
+              private final RecordHandler handler;
+              private final RetryPolicy policy;
+              private final Producer<String, String> dltProducer;
+              private final String dltTopic;
+              private final Sleeper sleeper;
+
+              public RetryingHandler(RecordHandler handler, RetryPolicy policy,
+                                     Producer<String, String> dltProducer, String dltTopic, Sleeper sleeper) {
+                  this.handler = handler;
+                  this.policy = policy;
+                  this.dltProducer = dltProducer;
+                  this.dltTopic = dltTopic;
+                  this.sleeper = sleeper;
+              }
+
+              public Outcome handle(ConsumerRecord<String, String> record) throws Exception {
+                  for (int attempt = 1; ; attempt++) {
+                      try {
+                          handler.handle(record);
+                          return Outcome.PROCESSED;
+                      } catch (TransientException e) {
+                          if (attempt >= policy.maxAttempts()) {
+                              sendToDlt(record, e, attempt);
+                              return Outcome.SENT_TO_DLT;
+                          }
+                          sleeper.sleep(policy.backoffAfter(attempt));
+                      } catch (Exception e) {
+                          // erreur définitive : réessayer ne servirait à rien
+                          sendToDlt(record, e, attempt);
+                          return Outcome.SENT_TO_DLT;
+                      }
+                  }
+              }
+
+              private void sendToDlt(ConsumerRecord<String, String> record, Exception error, int attempts) throws Exception {
+                  ProducerRecord<String, String> dlt = new ProducerRecord<>(dltTopic, record.key(), record.value());
+                  dlt.headers()
+                          .add("x-original-topic", bytes(record.topic()))
+                          .add("x-original-offset", bytes(String.valueOf(record.offset())))
+                          .add("x-exception", bytes(error.getClass().getSimpleName() + ": " + error.getMessage()))
+                          .add("x-attempts", bytes(String.valueOf(attempts)));
+                  // envoi synchrone : l'offset ne sera commité qu'une fois le message à l'abri
+                  dltProducer.send(dlt).get();
+              }
+
+              private static byte[] bytes(String s) {
+                  return s.getBytes(StandardCharsets.UTF_8);
+              }
+          }
+          EOF_8
+          mkdir -p "$(dirname 'src/main/java/lab/Sleeper.java')"
+          cat > 'src/main/java/lab/Sleeper.java' <<'EOF_9'
+          package lab;
+
+          import java.time.Duration;
+
+          /** Attente injectable : Thread.sleep en production, une fausse horloge en test unitaire. */
+          @FunctionalInterface
+          public interface Sleeper {
+
+              Sleeper REAL = d -> Thread.sleep(d.toMillis());
+
+              void sleep(Duration duration) throws InterruptedException;
+          }
+          EOF_9
+          mkdir -p "$(dirname 'src/main/java/lab/TransientException.java')"
+          cat > 'src/main/java/lab/TransientException.java' <<'EOF_10'
+          package lab;
+
+          /** Erreur passagère (service indisponible, timeout réseau) : on peut réessayer. */
+          public class TransientException extends RuntimeException {
+
+              public TransientException(String message) {
+                  super(message);
+              }
+          }
+          EOF_10
+          mkdir -p "$(dirname 'src/test/java/lab/ConsumerRetryIT.java')"
+          cat > 'src/test/java/lab/ConsumerRetryIT.java' <<'EOF_11'
+          package lab;
+
+          import org.apache.kafka.clients.consumer.CommitFailedException;
+          import org.apache.kafka.clients.consumer.ConsumerConfig;
+          import org.apache.kafka.clients.consumer.ConsumerRecord;
+          import org.apache.kafka.clients.consumer.ConsumerRecords;
+          import org.apache.kafka.clients.consumer.KafkaConsumer;
+          import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+          import org.apache.kafka.clients.producer.KafkaProducer;
+          import org.apache.kafka.clients.producer.ProducerRecord;
+          import org.apache.kafka.common.KafkaException;
+          import org.apache.kafka.common.TopicPartition;
+          import org.apache.kafka.common.serialization.StringDeserializer;
+          import org.junit.jupiter.api.BeforeAll;
+          import org.junit.jupiter.api.Test;
+
+          import java.nio.charset.StandardCharsets;
+          import java.time.Duration;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Properties;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.CopyOnWriteArrayList;
+          import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.atomic.AtomicInteger;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertNotNull;
+          import static org.junit.jupiter.api.Assertions.fail;
+
+          /** Tests d'intégration consommateur : retry applicatif, DLT, commit et max.poll.interval.ms. */
+          class ConsumerRetryIT {
+
+              static String bootstrap;
+
+              @BeforeAll
+              static void startBroker() {
+                  bootstrap = KafkaBroker.start();
+              }
+
+              static Properties consumerConfig(String group) {
+                  Properties p = new Properties();
+                  p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+                  p.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+                  p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+                  p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+                  p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+                  p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false"); // on commite nous-mêmes, après traitement
+                  return p;
+              }
+
+              static void produce(String topic, String... keys) throws Exception {
+                  try (KafkaProducer<String, String> producer = new KafkaProducer<>(ReliableProducer.config(bootstrap))) {
+                      for (String key : keys) {
+                          producer.send(new ProducerRecord<>(topic, key, "{\"payment\":\"" + key + "\"}")).get(30, TimeUnit.SECONDS);
+                      }
+                  }
+              }
+
+              static String header(ConsumerRecord<String, String> r, String name) {
+                  return new String(r.headers().lastHeader(name).value(), StandardCharsets.UTF_8);
+              }
+
+              @Test
+              void transient_errors_are_retried_and_poison_messages_go_to_dlt() throws Exception {
+                  KafkaBroker.createTopic("payments", Map.of());
+                  KafkaBroker.createTopic("payments.DLT", Map.of());
+                  produce("payments", "ok", "flaky", "poison", "down");
+
+                  Map<String, AtomicInteger> calls = new ConcurrentHashMap<>();
+                  List<String> processed = new CopyOnWriteArrayList<>();
+                  RecordHandler business = r -> {
+                      int n = calls.computeIfAbsent(r.key(), k -> new AtomicInteger()).incrementAndGet();
+                      switch (r.key()) {
+                          case "flaky" -> { if (n <= 2) throw new TransientException("service de fraude indisponible"); }
+                          case "down" -> throw new TransientException("service de fraude indisponible");
+                          case "poison" -> throw new IllegalArgumentException("montant négatif");
+                          default -> { }
+                      }
+                      processed.add(r.key());
+                  };
+                  RetryPolicy policy = new RetryPolicy(4, Duration.ofMillis(100), 2.0, Duration.ofSeconds(1));
+
+                  long start = System.nanoTime();
+                  try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(consumerConfig("payments-service"));
+                       KafkaProducer<String, String> dltProducer = new KafkaProducer<>(ReliableProducer.config(bootstrap))) {
+                      consumer.subscribe(List.of("payments"));
+                      RetryingConsumerLoop loop = new RetryingConsumerLoop(consumer,
+                              new RetryingHandler(business, policy, dltProducer, "payments.DLT", Sleeper.REAL));
+
+                      int read = 0;
+                      long deadline = System.currentTimeMillis() + 60_000;
+                      while (read < 4 && System.currentTimeMillis() < deadline) {
+                          read += loop.pollOnce(Duration.ofMillis(500));
+                      }
+                      assertEquals(4, read);
+
+                      OffsetAndMetadata committed = consumer.committed(Set.of(new TopicPartition("payments", 0)))
+                              .get(new TopicPartition("payments", 0));
+                      assertEquals(4, committed.offset());
+                      LabResults.record("ConsumerRetryIT", "committed.offset", committed.offset());
+                  }
+                  long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+                  assertEquals(List.of("ok", "flaky"), processed);
+                  assertEquals(1, calls.get("ok").get());
+                  assertEquals(3, calls.get("flaky").get());
+                  assertEquals(1, calls.get("poison").get());
+                  assertEquals(4, calls.get("down").get());
+
+                  List<ConsumerRecord<String, String>> dlt = new ArrayList<>();
+                  try (KafkaConsumer<String, String> reader = new KafkaConsumer<>(consumerConfig("dlt-reader"))) {
+                      reader.subscribe(List.of("payments.DLT"));
+                      long deadline = System.currentTimeMillis() + 30_000;
+                      while (dlt.size() < 2 && System.currentTimeMillis() < deadline) {
+                          reader.poll(Duration.ofMillis(500)).forEach(dlt::add);
+                      }
+                  }
+                  assertEquals(2, dlt.size());
+                  assertEquals("poison", dlt.get(0).key());
+                  assertEquals("1", header(dlt.get(0), "x-attempts"));
+                  assertEquals("down", dlt.get(1).key());
+                  assertEquals("4", header(dlt.get(1), "x-attempts"));
+
+                  LabResults.record("ConsumerRetryIT", "calls", calls);
+                  LabResults.record("ConsumerRetryIT", "processed", processed);
+                  LabResults.record("ConsumerRetryIT", "dlt", dlt.get(0).key() + "(x-attempts=" + header(dlt.get(0), "x-attempts")
+                          + ", " + header(dlt.get(0), "x-exception") + "), " + dlt.get(1).key() + "(x-attempts="
+                          + header(dlt.get(1), "x-attempts") + ")");
+                  LabResults.record("ConsumerRetryIT", "total_ms", ms);
+              }
+
+              /**
+               * Traitement plus long que max.poll.interval.ms : le consommateur est exclu du groupe,
+               * son commit échoue et le message est relu (doublon).
+               */
+              @Test
+              void processing_longer_than_max_poll_interval_loses_the_commit() throws Exception {
+                  KafkaBroker.createTopic("slow-payments", Map.of());
+                  produce("slow-payments", "P-slow");
+
+                  Properties p = consumerConfig("slow-service");
+                  p.put(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, "3000");
+
+                  try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(p)) {
+                      consumer.subscribe(List.of("slow-payments"));
+                      ConsumerRecord<String, String> first = pollOne(consumer);
+                      assertNotNull(first);
+
+                      Thread.sleep(6_000); // traitement trop long : 6 s > 3 s
+
+                      Exception commitError = null;
+                      try {
+                          consumer.commitSync();
+                      } catch (KafkaException e) {
+                          commitError = e;
+                      }
+                      assertNotNull(commitError, "le commit aurait dû échouer");
+                      LabResults.record("ConsumerRetryIT", "maxpoll.commit.error", commitError.getClass().getName());
+                      LabResults.record("ConsumerRetryIT", "maxpoll.is.CommitFailedException", commitError instanceof CommitFailedException);
+
+                      ConsumerRecord<String, String> again = pollOne(consumer);
+                      assertNotNull(again, "le message doit être relu");
+                      assertEquals(first.offset(), again.offset());
+                      LabResults.record("ConsumerRetryIT", "maxpoll.redelivered.offset", again.offset());
+                  }
+              }
+
+              private static ConsumerRecord<String, String> pollOne(KafkaConsumer<String, String> consumer) {
+                  long deadline = System.currentTimeMillis() + 60_000;
+                  while (System.currentTimeMillis() < deadline) {
+                      ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
+                      if (!records.isEmpty()) {
+                          return records.iterator().next();
+                      }
+                  }
+                  fail("aucun message reçu");
+                  return null;
+              }
+          }
+          EOF_11
+          mkdir -p "$(dirname 'src/test/java/lab/KafkaBroker.java')"
+          cat > 'src/test/java/lab/KafkaBroker.java' <<'EOF_12'
+          package lab;
+
+          import org.apache.kafka.clients.admin.Admin;
+          import org.apache.kafka.clients.admin.AdminClientConfig;
+          import org.apache.kafka.clients.admin.NewTopic;
+          import org.testcontainers.kafka.KafkaContainer;
+
+          import java.util.List;
+          import java.util.Map;
+
+          /** Un vrai broker Kafka (KRaft, un seul nœud) dans Docker, partagé par les tests d'intégration. */
+          final class KafkaBroker {
+
+              static final KafkaContainer KAFKA = new KafkaContainer(System.getProperty("kafka.image", "apache/kafka:4.2.0"));
+
+              private KafkaBroker() {
+              }
+
+              static synchronized String start() {
+                  if (!KAFKA.isRunning()) {
+                      KAFKA.start();
+                      LabResults.record("KafkaBroker", "image", KAFKA.getDockerImageName());
+                  }
+                  return KAFKA.getBootstrapServers();
+              }
+
+              static void createTopic(String name, Map<String, String> configs) throws Exception {
+                  try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, start()))) {
+                      admin.createTopics(List.of(new NewTopic(name, 1, (short) 1).configs(configs))).all().get();
+                  }
+              }
+
+              static void pause() {
+                  KAFKA.getDockerClient().pauseContainerCmd(KAFKA.getContainerId()).exec();
+              }
+
+              static void unpause() {
+                  KAFKA.getDockerClient().unpauseContainerCmd(KAFKA.getContainerId()).exec();
+              }
+          }
+          EOF_12
+          mkdir -p "$(dirname 'src/test/java/lab/KafkaDefaultsTest.java')"
+          cat > 'src/test/java/lab/KafkaDefaultsTest.java' <<'EOF_13'
+          package lab;
+
+          import org.apache.kafka.clients.consumer.ConsumerConfig;
+          import org.apache.kafka.clients.producer.ProducerConfig;
+          import org.apache.kafka.common.utils.AppInfoParser;
+          import org.junit.jupiter.api.Test;
+
+          import java.util.Map;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          /** Vérifie, dans le jar kafka-clients lui-même, les valeurs par défaut citées dans l'article. */
+          class KafkaDefaultsTest {
+
+              private static long num(Map<String, Object> defaults, String key) {
+                  return ((Number) defaults.get(key)).longValue();
+              }
+
+              @Test
+              void producer_defaults() {
+                  Map<String, Object> d = ProducerConfig.configDef().defaultValues();
+                  LabResults.record("KafkaDefaultsTest", "kafka-clients", AppInfoParser.getVersion());
+
+                  assertEquals(Integer.MAX_VALUE, num(d, ProducerConfig.RETRIES_CONFIG));
+                  assertEquals(120_000, num(d, ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG));
+                  assertEquals(30_000, num(d, ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG));
+                  assertEquals(100, num(d, ProducerConfig.RETRY_BACKOFF_MS_CONFIG));
+                  assertEquals(1_000, num(d, ProducerConfig.RETRY_BACKOFF_MAX_MS_CONFIG));
+                  assertEquals(60_000, num(d, ProducerConfig.MAX_BLOCK_MS_CONFIG));
+                  assertEquals(5, num(d, ProducerConfig.LINGER_MS_CONFIG));
+                  assertEquals(5, num(d, ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION));
+                  assertEquals("all", d.get(ProducerConfig.ACKS_CONFIG));
+                  assertEquals(true, d.get(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG));
+
+                  for (String k : new String[]{"retries", "delivery.timeout.ms", "request.timeout.ms", "retry.backoff.ms",
+                          "retry.backoff.max.ms", "max.block.ms", "linger.ms", "max.in.flight.requests.per.connection",
+                          "acks", "enable.idempotence"}) {
+                      LabResults.record("KafkaDefaultsTest", "producer." + k, d.get(k));
+                  }
+              }
+
+              @Test
+              void consumer_defaults() {
+                  Map<String, Object> d = ConsumerConfig.configDef().defaultValues();
+
+                  assertEquals(300_000, num(d, ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG));
+                  assertEquals(45_000, num(d, ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG));
+                  assertEquals(3_000, num(d, ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG));
+                  assertEquals(60_000, num(d, ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG));
+                  assertEquals(30_000, num(d, ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG));
+                  assertEquals(500, num(d, ConsumerConfig.MAX_POLL_RECORDS_CONFIG));
+                  assertEquals(true, d.get(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG));
+                  assertEquals("classic", String.valueOf(d.get(ConsumerConfig.GROUP_PROTOCOL_CONFIG)).toLowerCase());
+
+                  for (String k : new String[]{"max.poll.interval.ms", "session.timeout.ms", "heartbeat.interval.ms",
+                          "default.api.timeout.ms", "request.timeout.ms", "max.poll.records", "enable.auto.commit",
+                          "group.protocol"}) {
+                      LabResults.record("KafkaDefaultsTest", "consumer." + k, d.get(k));
+                  }
+              }
+          }
+          EOF_13
+          mkdir -p "$(dirname 'src/test/java/lab/LabResults.java')"
+          cat > 'src/test/java/lab/LabResults.java' <<'EOF_14'
+          package lab;
+
+          import java.io.IOException;
+          import java.io.UncheckedIOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.nio.file.StandardOpenOption;
+
+          /** Note une mesure dans target/lab-results.tsv ; la CI en fait un résumé pour l'article. */
+          public final class LabResults {
+
+              private static final Path FILE = Path.of("target", "lab-results.tsv");
+
+              private LabResults() {
+              }
+
+              public static synchronized void record(String test, String key, Object value) {
+                  String line = test + "\t" + key + "\t" + String.valueOf(value).replace('\n', ' ') + "\n";
+                  try {
+                      Files.createDirectories(FILE.getParent());
+                      Files.writeString(FILE, line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                  } catch (IOException e) {
+                      throw new UncheckedIOException(e);
+                  }
+                  System.out.print("LAB " + line);
+              }
+          }
+          EOF_14
+          mkdir -p "$(dirname 'src/test/java/lab/ProducerConfigValidationTest.java')"
+          cat > 'src/test/java/lab/ProducerConfigValidationTest.java' <<'EOF_15'
+          package lab;
+
+          import org.apache.kafka.clients.producer.KafkaProducer;
+          import org.apache.kafka.clients.producer.ProducerConfig;
+          import org.apache.kafka.common.config.ConfigException;
+          import org.junit.jupiter.api.Test;
+
+          import java.util.Properties;
+
+          import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+          import static org.junit.jupiter.api.Assertions.assertNotNull;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          /**
+           * Le constructeur de KafkaProducer valide la configuration sans contacter de broker :
+           * un test unitaire suffit pour prouver ces règles.
+           */
+          class ProducerConfigValidationTest {
+
+              private static Properties base() {
+                  Properties p = ReliableProducer.config("localhost:1"); // aucun broker n'est contacté
+                  return p;
+              }
+
+              private static ConfigException configErrorOf(Throwable t) {
+                  for (Throwable c = t; c != null; c = c.getCause()) {
+                      if (c instanceof ConfigException ce) {
+                          return ce;
+                      }
+                  }
+                  return null;
+              }
+
+              @Test
+              void delivery_timeout_shorter_than_linger_plus_request_timeout_is_refused() {
+                  Properties p = base();
+                  p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "10000");
+                  p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "30000");
+                  p.put(ProducerConfig.LINGER_MS_CONFIG, "5");
+
+                  Throwable t = assertThrows(Throwable.class, () -> new KafkaProducer<String, String>(p).close());
+                  ConfigException ce = configErrorOf(t);
+                  assertNotNull(ce, "une ConfigException est attendue dans la chaîne des causes");
+                  LabResults.record("ProducerConfigValidationTest", "delivery.timeout.ms=10000,request.timeout.ms=30000",
+                          t.getClass().getSimpleName() + " / " + ce.getMessage());
+              }
+
+              @Test
+              void valid_timeouts_are_accepted() {
+                  assertDoesNotThrow(() -> new KafkaProducer<String, String>(base()).close());
+                  LabResults.record("ProducerConfigValidationTest", "ReliableProducer.config", "accepted");
+              }
+
+              @Test
+              void explicit_idempotence_with_acks_1_is_refused() {
+                  Properties p = base();
+                  p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+                  p.put(ProducerConfig.ACKS_CONFIG, "1");
+
+                  Throwable t = assertThrows(Throwable.class, () -> new KafkaProducer<String, String>(p).close());
+                  ConfigException ce = configErrorOf(t);
+                  assertNotNull(ce);
+                  LabResults.record("ProducerConfigValidationTest", "enable.idempotence=true,acks=1", ce.getMessage());
+              }
+
+              @Test
+              void acks_1_without_explicit_idempotence_is_accepted_silently() {
+                  Properties p = base();
+                  p.remove(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG);
+                  p.put(ProducerConfig.ACKS_CONFIG, "1");
+
+                  assertDoesNotThrow(() -> new KafkaProducer<String, String>(p).close());
+                  LabResults.record("ProducerConfigValidationTest", "acks=1 (idempotence non précisée)",
+                          "accepted: idempotence désactivée sans erreur");
+              }
+          }
+          EOF_15
+          mkdir -p "$(dirname 'src/test/java/lab/ProducerTimeoutIT.java')"
+          cat > 'src/test/java/lab/ProducerTimeoutIT.java' <<'EOF_16'
+          package lab;
+
+          import org.apache.kafka.clients.producer.KafkaProducer;
+          import org.apache.kafka.clients.producer.ProducerConfig;
+          import org.apache.kafka.clients.producer.ProducerRecord;
+          import org.apache.kafka.clients.producer.RecordMetadata;
+          import org.apache.kafka.common.Metric;
+          import org.apache.kafka.common.MetricName;
+          import org.apache.kafka.common.errors.TimeoutException;
+          import org.junit.jupiter.api.BeforeAll;
+          import org.junit.jupiter.api.Test;
+
+          import java.util.Map;
+          import java.util.Properties;
+          import java.util.concurrent.ExecutionException;
+          import java.util.concurrent.Future;
+          import java.util.concurrent.TimeUnit;
+
+          import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+          import static org.junit.jupiter.api.Assertions.assertNotNull;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          /** Tests d'intégration producteur : vrai broker, vraies pannes, temps mesurés. */
+          class ProducerTimeoutIT {
+
+              static String bootstrap;
+
+              @BeforeAll
+              static void startBroker() {
+                  bootstrap = KafkaBroker.start();
+              }
+
+              static double metric(KafkaProducer<?, ?> producer, String name) {
+                  for (Map.Entry<MetricName, ? extends Metric> e : producer.metrics().entrySet()) {
+                      if (e.getKey().name().equals(name) && e.getKey().group().equals("producer-metrics")) {
+                          return ((Number) e.getValue().metricValue()).doubleValue();
+                      }
+                  }
+                  return Double.NaN;
+              }
+
+              /** Aucun broker joignable : send() bloque max.block.ms en attendant les métadonnées. */
+              @Test
+              void no_broker_send_blocks_for_max_block_ms() {
+                  Properties p = ReliableProducer.config("localhost:1");
+                  p.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "2000");
+
+                  try (KafkaProducer<String, String> producer = new KafkaProducer<>(p)) {
+                      long start = System.nanoTime();
+                      Throwable error;
+                      try {
+                          Future<RecordMetadata> f = producer.send(new ProducerRecord<>("payments", "P-1", "x"));
+                          error = assertThrows(ExecutionException.class, () -> f.get(30, TimeUnit.SECONDS)).getCause();
+                      } catch (Exception thrownBySend) {
+                          error = thrownBySend;
+                      }
+                      long sendMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+                      assertInstanceOf(TimeoutException.class, error);
+                      assertTrue(sendMs >= 1_800 && sendMs < 10_000, "durée mesurée : " + sendMs);
+                      LabResults.record("ProducerTimeoutIT", "no_broker.max.block.ms=2000.elapsed_ms", sendMs);
+                      LabResults.record("ProducerTimeoutIT", "no_broker.error", error.getClass().getName() + ": " + error.getMessage());
+                  }
+              }
+
+              /**
+               * Erreur passagère côté broker : min.insync.replicas=2 sur un cluster d'un seul nœud.
+               * Avec acks=all le broker répond NOT_ENOUGH_REPLICAS, le producteur réessaie
+               * jusqu'à épuiser delivery.timeout.ms.
+               */
+              @Test
+              void retriable_broker_error_is_retried_until_delivery_timeout() throws Exception {
+                  KafkaBroker.createTopic("payments-isr", Map.of("min.insync.replicas", "2"));
+                  Properties p = ReliableProducer.config(bootstrap);
+                  p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "6000");
+                  p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "2000");
+                  p.put(ProducerConfig.LINGER_MS_CONFIG, "0");
+
+                  try (KafkaProducer<String, String> producer = new KafkaProducer<>(p)) {
+                      long start = System.nanoTime();
+                      Future<RecordMetadata> f = producer.send(new ProducerRecord<>("payments-isr", "P-2", "x"));
+                      Throwable error = assertThrows(ExecutionException.class, () -> f.get(60, TimeUnit.SECONDS)).getCause();
+                      long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                      double retries = metric(producer, "record-retry-total");
+
+                      assertNotNull(error);
+                      assertTrue(retries > 0, "le producteur doit avoir réessayé, retries=" + retries);
+                      assertTrue(ms >= 5_000 && ms < 20_000, "durée mesurée : " + ms);
+                      LabResults.record("ProducerTimeoutIT", "isr.delivery.timeout.ms=6000.elapsed_ms", ms);
+                      LabResults.record("ProducerTimeoutIT", "isr.record-retry-total", retries);
+                      LabResults.record("ProducerTimeoutIT", "isr.error", error.getClass().getName() + ": " + error.getMessage());
+                  }
+              }
+
+              /** Même topic, acks=1 : min.insync.replicas ne s'applique plus, l'envoi passe du premier coup. */
+              @Test
+              void same_topic_with_acks_1_succeeds() throws Exception {
+                  KafkaBroker.createTopic("payments-isr-acks1", Map.of("min.insync.replicas", "2"));
+                  Properties p = ReliableProducer.config(bootstrap);
+                  p.remove(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG);
+                  p.put(ProducerConfig.ACKS_CONFIG, "1");
+
+                  try (KafkaProducer<String, String> producer = new KafkaProducer<>(p)) {
+                      RecordMetadata md = producer.send(new ProducerRecord<>("payments-isr-acks1", "P-3", "x"))
+                              .get(30, TimeUnit.SECONDS);
+                      assertNotNull(md);
+                      LabResults.record("ProducerTimeoutIT", "isr.acks=1", "ok offset=" + md.offset()
+                              + " retries=" + metric(producer, "record-retry-total"));
+                  }
+              }
+
+              /** Broker figé 4 s pendant l'envoi : les retries automatiques livrent le message sans code applicatif. */
+              @Test
+              void broker_frozen_4s_message_still_delivered() throws Exception {
+                  KafkaBroker.createTopic("payments-pause", Map.of());
+                  Properties p = ReliableProducer.config(bootstrap);
+                  p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "1500");
+                  p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "30000");
+                  p.put(ProducerConfig.LINGER_MS_CONFIG, "0");
+
+                  try (KafkaProducer<String, String> producer = new KafkaProducer<>(p)) {
+                      producer.send(new ProducerRecord<>("payments-pause", "warmup", "x")).get(30, TimeUnit.SECONDS);
+
+                      KafkaBroker.pause();
+                      long start = System.nanoTime();
+                      Future<RecordMetadata> f;
+                      try {
+                          f = producer.send(new ProducerRecord<>("payments-pause", "P-4", "x"));
+                          Thread.sleep(4_000);
+                      } finally {
+                          KafkaBroker.unpause();
+                      }
+                      RecordMetadata md = f.get(60, TimeUnit.SECONDS);
+                      long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+                      assertNotNull(md);
+                      LabResults.record("ProducerTimeoutIT", "pause4s.delivered_after_ms", ms);
+                      LabResults.record("ProducerTimeoutIT", "pause4s.record-retry-total", metric(producer, "record-retry-total"));
+                      LabResults.record("ProducerTimeoutIT", "pause4s.offset", md.offset());
+                  }
+              }
+          }
+          EOF_16
+          mkdir -p "$(dirname 'src/test/java/lab/RetryPolicyTest.java')"
+          cat > 'src/test/java/lab/RetryPolicyTest.java' <<'EOF_17'
+          package lab;
+
+          import org.junit.jupiter.api.Test;
+
+          import java.time.Duration;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          class RetryPolicyTest {
+
+              private final RetryPolicy policy = new RetryPolicy(6, Duration.ofMillis(100), 2.0, Duration.ofSeconds(1));
+
+              @Test
+              void backoff_doubles_then_is_capped() {
+                  assertEquals(100, policy.backoffAfter(1).toMillis());
+                  assertEquals(200, policy.backoffAfter(2).toMillis());
+                  assertEquals(400, policy.backoffAfter(3).toMillis());
+                  assertEquals(800, policy.backoffAfter(4).toMillis());
+                  assertEquals(1000, policy.backoffAfter(5).toMillis()); // plafond
+                  assertEquals(1000, policy.backoffAfter(9).toMillis());
+                  LabResults.record("RetryPolicyTest", "backoffs", "100,200,400,800,1000,1000");
+              }
+
+              @Test
+              void at_least_one_attempt() {
+                  assertThrows(IllegalArgumentException.class,
+                          () -> new RetryPolicy(0, Duration.ZERO, 2.0, Duration.ZERO));
+              }
+          }
+          EOF_17
+          mkdir -p "$(dirname 'src/test/java/lab/RetryingHandlerTest.java')"
+          cat > 'src/test/java/lab/RetryingHandlerTest.java' <<'EOF_18'
+          package lab;
+
+          import org.apache.kafka.clients.consumer.ConsumerRecord;
+          import org.apache.kafka.clients.producer.MockProducer;
+          import org.apache.kafka.clients.producer.ProducerRecord;
+          import org.apache.kafka.common.serialization.StringSerializer;
+          import org.junit.jupiter.api.Test;
+
+          import java.nio.charset.StandardCharsets;
+          import java.time.Duration;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.concurrent.atomic.AtomicInteger;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          /** Test unitaire : MockProducer à la place de Kafka, fausse horloge à la place de Thread.sleep. */
+          class RetryingHandlerTest {
+
+              private final MockProducer<String, String> dlt =
+                      new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
+              private final List<Long> sleeps = new ArrayList<>();
+              private final Sleeper fakeSleeper = d -> sleeps.add(d.toMillis());
+              private final RetryPolicy policy = new RetryPolicy(4, Duration.ofMillis(100), 2.0, Duration.ofSeconds(1));
+              private final ConsumerRecord<String, String> record =
+                      new ConsumerRecord<>("payments", 0, 42L, "P-1", "{\"amount\":2500}");
+
+              private RetryingHandler handlerWith(RecordHandler business) {
+                  return new RetryingHandler(business, policy, dlt, "payments.DLT", fakeSleeper);
+              }
+
+              private static String header(ProducerRecord<String, String> r, String name) {
+                  return new String(r.headers().lastHeader(name).value(), StandardCharsets.UTF_8);
+              }
+
+              @Test
+              void success_on_first_attempt_no_wait_no_dlt() throws Exception {
+                  AtomicInteger calls = new AtomicInteger();
+                  var outcome = handlerWith(r -> calls.incrementAndGet()).handle(record);
+
+                  assertEquals(RetryingHandler.Outcome.PROCESSED, outcome);
+                  assertEquals(1, calls.get());
+                  assertTrue(sleeps.isEmpty());
+                  assertTrue(dlt.history().isEmpty());
+              }
+
+              @Test
+              void transient_error_twice_then_success() throws Exception {
+                  AtomicInteger calls = new AtomicInteger();
+                  var outcome = handlerWith(r -> {
+                      if (calls.incrementAndGet() <= 2) {
+                          throw new TransientException("service de fraude indisponible");
+                      }
+                  }).handle(record);
+
+                  assertEquals(RetryingHandler.Outcome.PROCESSED, outcome);
+                  assertEquals(3, calls.get());
+                  assertEquals(List.of(100L, 200L), sleeps);
+                  assertTrue(dlt.history().isEmpty());
+                  LabResults.record("RetryingHandlerTest", "transient x2", "3 appels, attentes " + sleeps);
+              }
+
+              @Test
+              void transient_error_forever_goes_to_dlt_after_max_attempts() throws Exception {
+                  AtomicInteger calls = new AtomicInteger();
+                  var outcome = handlerWith(r -> {
+                      calls.incrementAndGet();
+                      throw new TransientException("timeout");
+                  }).handle(record);
+
+                  assertEquals(RetryingHandler.Outcome.SENT_TO_DLT, outcome);
+                  assertEquals(4, calls.get());
+                  assertEquals(List.of(100L, 200L, 400L), sleeps);
+                  assertEquals(1, dlt.history().size());
+                  ProducerRecord<String, String> sent = dlt.history().get(0);
+                  assertEquals("payments.DLT", sent.topic());
+                  assertEquals("P-1", sent.key());
+                  assertEquals("4", header(sent, "x-attempts"));
+                  assertEquals("42", header(sent, "x-original-offset"));
+                  LabResults.record("RetryingHandlerTest", "transient forever",
+                          "4 appels, attentes " + sleeps + ", DLT x-attempts=4");
+              }
+
+              @Test
+              void permanent_error_goes_to_dlt_immediately() throws Exception {
+                  AtomicInteger calls = new AtomicInteger();
+                  var outcome = handlerWith(r -> {
+                      calls.incrementAndGet();
+                      throw new IllegalArgumentException("montant négatif");
+                  }).handle(record);
+
+                  assertEquals(RetryingHandler.Outcome.SENT_TO_DLT, outcome);
+                  assertEquals(1, calls.get());
+                  assertTrue(sleeps.isEmpty());
+                  assertEquals("IllegalArgumentException: montant négatif", header(dlt.history().get(0), "x-exception"));
+                  LabResults.record("RetryingHandlerTest", "permanent", "1 appel, 0 attente, DLT direct");
+              }
+          }
+          EOF_18
+          find . -type f | sort
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Dernières versions publiées
+        id: v
+        run: |
+          latest() { curl -s "https://repo1.maven.org/maven2/$1/maven-metadata.xml" | grep -oP '(?<=<release>)[^<]+'; }
+          KAFKA=$(latest org/apache/kafka/kafka-clients)
+          TC=$(latest org/testcontainers/testcontainers-kafka)
+          IMAGE="apache/kafka:$KAFKA"
+          docker manifest inspect "$IMAGE" > /dev/null 2>&1 || IMAGE="apache/kafka:latest"
+          echo "kafka=$KAFKA" >> "$GITHUB_OUTPUT"
+          echo "tc=$TC" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "kafka-clients $KAFKA, testcontainers $TC, image $IMAGE"
+
+      - name: Tests unitaires + tests d'intégration
+        working-directory: lab
+        continue-on-error: true
+        run: >
+          mvn -B -ntp verify
+          -Dkafka.version=${{ steps.v.outputs.kafka }}
+          -Dtestcontainers.version=${{ steps.v.outputs.tc }}
+          -Dkafka.image=${{ steps.v.outputs.image }}
+          2>&1 | tee build.log
+
+      - name: Résumé des résultats
+        working-directory: lab
+        run: |
+          mkdir -p ../results
+          python3 scripts/summary.py > ../results/summary.md
+          cp -f target/lab-results.tsv ../results/ 2>/dev/null || true
+          grep -E "ERROR|FAIL|Tests run" build.log | tail -n 80 > ../results/build-errors.log || true
+          cat ../results/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier les résultats
+        run: |
+          git config user.name "kafka-retry-lab-ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -f results
+          git commit -qm "Résultats des tests $(date -u +%Y-%m-%dT%H:%MZ)" || exit 0
+          git push
