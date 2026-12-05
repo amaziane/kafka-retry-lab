@@ -17,21 +17,15 @@ KafkaDefaultsTest	consumer.request.timeout.ms	30000
 KafkaDefaultsTest	consumer.max.poll.records	500
 KafkaDefaultsTest	consumer.enable.auto.commit	true
 KafkaDefaultsTest	consumer.group.protocol	classic
-RetryPolicyTest	backoffs	100,200,400,800,1000,1000
 ProducerConfigValidationTest	enable.idempotence=true,acks=1	Must set acks to all in order to use the idempotent producer. Otherwise we cannot guarantee idempotence.
 ProducerConfigValidationTest	delivery.timeout.ms=10000,request.timeout.ms=30000	KafkaException / delivery.timeout.ms should be equal to or larger than linger.ms + request.timeout.ms
 ProducerConfigValidationTest	ReliableProducer.config	accepted
 ProducerConfigValidationTest	acks=1 (idempotence non précisée)	accepted: idempotence désactivée sans erreur
+RetryPolicyTest	backoffs	100,200,400,800,1000,1000
 RetryingHandlerTest	transient forever	4 appels, attentes [100, 200, 400], DLT x-attempts=4
 RetryingHandlerTest	transient x2	3 appels, attentes [100, 200]
 RetryingHandlerTest	permanent	1 appel, 0 attente, DLT direct
 KafkaBroker	image	apache/kafka:4.4.0
-ProducerTimeoutIT	no_broker.max.block.ms=2000.elapsed_ms	2004
-ProducerTimeoutIT	no_broker.error	org.apache.kafka.common.errors.TimeoutException: Topic payments not present in metadata after 2000 ms.
-ProducerTimeoutIT	isr.acks=1	ok offset=0 retries=0.0
-ProducerTimeoutIT	pause4s.delivered_after_ms	4028
-ProducerTimeoutIT	pause4s.record-retry-total	1.0
-ProducerTimeoutIT	pause4s.offset	1
 ConsumerRetryIT	maxpoll.commit.error	org.apache.kafka.clients.consumer.CommitFailedException
 ConsumerRetryIT	maxpoll.is.CommitFailedException	true
 ConsumerRetryIT	maxpoll.redelivered.offset	0
@@ -39,4 +33,12 @@ ConsumerRetryIT	committed.offset	4
 ConsumerRetryIT	calls	{poison=1, flaky=3, ok=1, down=4}
 ConsumerRetryIT	processed	[ok, flaky]
 ConsumerRetryIT	dlt	poison(x-attempts=1, IllegalArgumentException: montant négatif), down(x-attempts=4)
-ConsumerRetryIT	total_ms	1078
+ConsumerRetryIT	total_ms	1092
+ProducerTimeoutIT	no_broker.max.block.ms=2000.elapsed_ms	2001
+ProducerTimeoutIT	no_broker.error	org.apache.kafka.common.errors.TimeoutException: Topic payments not present in metadata after 2000 ms.
+ProducerTimeoutIT	frozen.delivery.timeout.ms=5000.elapsed_ms	5003
+ProducerTimeoutIT	frozen.record-retry-total	1.0
+ProducerTimeoutIT	frozen.error	org.apache.kafka.common.errors.TimeoutException: Expiring 1 record(s) for payments-timeout-0:5000 ms has passed since batch creation. The request has not been sent, or no server response has been received yet.
+ProducerTimeoutIT	pause4s.delivered_after_ms	4017
+ProducerTimeoutIT	pause4s.record-retry-total	1.0
+ProducerTimeoutIT	pause4s.offset	1
