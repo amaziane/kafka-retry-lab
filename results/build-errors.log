@@ -1,14 +1,19 @@
-[ERROR] COMPILATION ERROR : 
-[ERROR] /home/runner/work/kafka-retry-lab/kafka-retry-lab/lab/src/test/java/lab/KafkaDefaultsTest.java:[5,37] cannot find symbol
-[ERROR] /home/runner/work/kafka-retry-lab/kafka-retry-lab/lab/src/test/java/lab/KafkaDefaultsTest.java:[22,65] cannot find symbol
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.070 s -- in lab.KafkaDefaultsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in lab.RetryPolicyTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.795 s -- in lab.ProducerConfigValidationTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in lab.RetryingHandlerTest
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0
+[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 19.95 s <<< FAILURE! -- in lab.ProducerTimeoutIT
+[ERROR] lab.ProducerTimeoutIT.retriable_broker_error_is_retried_until_delivery_timeout -- Time elapsed: 0.197 s <<< FAILURE!
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.591 s -- in lab.ConsumerRetryIT
+[ERROR] Failures: 
+[ERROR]   ProducerTimeoutIT.retriable_broker_error_is_retried_until_delivery_timeout:83 Expected java.util.concurrent.ExecutionException to be thrown, but nothing was thrown.
+[ERROR] Tests run: 6, Failures: 1, Errors: 0, Skipped: 0
 [INFO] BUILD FAILURE
-[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.15.0:testCompile (default-testCompile) on project kafka-retry-lab: Compilation failure: Compilation failure: 
-[ERROR] /home/runner/work/kafka-retry-lab/kafka-retry-lab/lab/src/test/java/lab/KafkaDefaultsTest.java:[5,37] cannot find symbol
-[ERROR]   symbol:   class AppInfoParser
-[ERROR]   location: package org.apache.kafka.common.utils
-[ERROR] /home/runner/work/kafka-retry-lab/kafka-retry-lab/lab/src/test/java/lab/KafkaDefaultsTest.java:[22,65] cannot find symbol
-[ERROR]   symbol:   variable AppInfoParser
-[ERROR]   location: class lab.KafkaDefaultsTest
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-failsafe-plugin:3.5.2:verify (default) on project kafka-retry-lab: There are test failures.
+[ERROR] 
+[ERROR] See /home/runner/work/kafka-retry-lab/kafka-retry-lab/lab/target/failsafe-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
 [ERROR] -> [Help 1]
 [ERROR] 
 [ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
